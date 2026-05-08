@@ -1,0 +1,160 @@
+//! AES-192 CTR (Counter) mode implementation.
+//!
+//! CTR mode turns the AES block cipher into a stream cipher by encrypting
+//! successive counter blocks and XOR-ing the resulting keystream with the
+//! data. Because only the forward AES cipher is used, decryption is
+//! identical to encryption.
+
+use crate::{encrypt_block, key_expansion, AES_KEY_LEN};
+use alloc::vec::Vec;
+
+/// Encrypts (or decrypts) arbitrary-length data using AES-192 CTR mode.
+///
+/// `iv` is the 16-byte initial counter block (ICB). After each 16-byte
+/// block the counter is incremented as a 128-bit big-endian integer,
+/// matching the NIST SP 800-38A specification.
+///
+/// Unlike ECB/CBC, CTR mode does **not** require block-aligned input;
+/// the final partial block is simply XOR-ed with the truncated keystream.
+pub fn encrypt_ctr(data: &[u8], key: &[u8; AES_KEY_LEN], iv: &[u8; 16]) -> Vec<u8> {
+    let schedule = key_expansion(*key);
+    let mut counter_block = *iv;
+    let mut output = Vec::with_capacity(data.len());
+
+    for chunk in data.chunks(16) {
+        let keystream = encrypt_block(counter_block, &schedule);
+        for (i, &byte) in chunk.iter().enumerate() {
+            output.push(byte ^ keystream[i]);
+        }
+        increment_counter(&mut counter_block);
+    }
+
+    output
+}
+
+/// Decrypts arbitrary-length data using AES-192 CTR mode.
+///
+/// CTR mode decryption is identical to encryption, so this is a
+/// convenience wrapper around [`encrypt_ctr`].
+pub fn decrypt_ctr(data: &[u8], key: &[u8; AES_KEY_LEN], iv: &[u8; 16]) -> Vec<u8> {
+    encrypt_ctr(data, key, iv)
+}
+
+/// Increments a 16-byte counter block as a 128-bit big-endian integer.
+fn increment_counter(counter: &mut [u8; 16]) {
+    for i in (0..16).rev() {
+        counter[i] = counter[i].wrapping_add(1);
+        if counter[i] != 0 {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// NIST SP 800-38A Appendix F.5 -- AES-192 CTR test vector.
+    #[test]
+    fn nist_aes192_ctr_encrypt() {
+        let key: [u8; AES_KEY_LEN] = [
+            0x8E, 0x73, 0xB0, 0xF7, 0xDA, 0x0E, 0x64, 0x52, 0xC8, 0x10, 0xF3, 0x2B, 0x80, 0x90,
+            0x79, 0xE5, 0x62, 0xF8, 0xEA, 0xD2, 0x52, 0x2C, 0x6B, 0x7B,
+        ];
+        let iv: [u8; 16] = [
+            0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD,
+            0xFE, 0xFF,
+        ];
+        let plaintext: [u8; 64] = [
+            // Block 1
+            0x6B, 0xC1, 0xBE, 0xE2, 0x2E, 0x40, 0x9F, 0x96, 0xE9, 0x3D, 0x7E, 0x11, 0x73, 0x93,
+            0x17, 0x2A, // Block 2
+            0xAE, 0x2D, 0x8A, 0x57, 0x1E, 0x03, 0xAC, 0x9C, 0x9E, 0xB7, 0x6F, 0xAC, 0x45, 0xAF,
+            0x8E, 0x51, // Block 3
+            0x30, 0xC8, 0x1C, 0x46, 0xA3, 0x5C, 0xE4, 0x11, 0xE5, 0xFB, 0xC1, 0x19, 0x1A, 0x0A,
+            0x52, 0xEF, // Block 4
+            0xF6, 0x9F, 0x24, 0x45, 0xDF, 0x4F, 0x9B, 0x17, 0xAD, 0x2B, 0x41, 0x7B, 0xE6, 0x6C,
+            0x37, 0x10,
+        ];
+        // Expected ciphertext from NIST SP 800-38A AES-192 CTR vector.
+        let expected_ciphertext: [u8; 64] = [
+            // Block 1
+            0x1A, 0xBC, 0x93, 0x24, 0x17, 0x52, 0x1C, 0xA2, 0x4F, 0x2B, 0x04, 0x59, 0xFE, 0x7E,
+            0x6E, 0x0B, // Block 2
+            0x09, 0x03, 0x39, 0xEC, 0x0A, 0xA6, 0xFA, 0xEF, 0xD5, 0xCC, 0xC2, 0xC6, 0xF4, 0xCE,
+            0x8E, 0x94, // Block 3
+            0x1E, 0x36, 0xB2, 0x6B, 0xD1, 0xEB, 0xC6, 0x70, 0xD1, 0xBD, 0x1D, 0x66, 0x56, 0x20,
+            0xAB, 0xF7, // Block 4
+            0x4F, 0x78, 0xA7, 0xF6, 0xD2, 0x98, 0x09, 0x58, 0x5A, 0x97, 0xDA, 0xEC, 0x58, 0xC6,
+            0xB0, 0x50,
+        ];
+
+        let ciphertext = encrypt_ctr(&plaintext, &key, &iv);
+        assert_eq!(ciphertext, expected_ciphertext);
+
+        let recovered = decrypt_ctr(&ciphertext, &key, &iv);
+        assert_eq!(recovered, plaintext);
+    }
+
+    /// CTR mode handles partial final blocks correctly.
+    #[test]
+    fn partial_block_roundtrip() {
+        let key = [0x00u8; AES_KEY_LEN];
+        let iv = [0x00u8; 16];
+        let plaintext = [0xAA; 25]; // 1 full block + 9 bytes
+
+        let ciphertext = encrypt_ctr(&plaintext, &key, &iv);
+        assert_eq!(ciphertext.len(), 25);
+
+        let recovered = decrypt_ctr(&ciphertext, &key, &iv);
+        assert_eq!(recovered, plaintext);
+    }
+
+    /// Single-block encryption matches the first block of the NIST vector.
+    #[test]
+    fn single_block_encrypt_matches_nist() {
+        let key: [u8; AES_KEY_LEN] = [
+            0x8E, 0x73, 0xB0, 0xF7, 0xDA, 0x0E, 0x64, 0x52, 0xC8, 0x10, 0xF3, 0x2B, 0x80, 0x90,
+            0x79, 0xE5, 0x62, 0xF8, 0xEA, 0xD2, 0x52, 0x2C, 0x6B, 0x7B,
+        ];
+        let iv: [u8; 16] = [
+            0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD,
+            0xFE, 0xFF,
+        ];
+        let plaintext: [u8; 16] = [
+            0x6B, 0xC1, 0xBE, 0xE2, 0x2E, 0x40, 0x9F, 0x96, 0xE9, 0x3D, 0x7E, 0x11, 0x73, 0x93,
+            0x17, 0x2A,
+        ];
+        let expected: [u8; 16] = [
+            0x1A, 0xBC, 0x93, 0x24, 0x17, 0x52, 0x1C, 0xA2, 0x4F, 0x2B, 0x04, 0x59, 0xFE, 0x7E,
+            0x6E, 0x0B,
+        ];
+
+        let ciphertext = encrypt_ctr(&plaintext, &key, &iv);
+        assert_eq!(ciphertext, expected);
+    }
+
+    /// Single-block decryption matches the first block of the NIST vector.
+    #[test]
+    fn single_block_decrypt_matches_nist() {
+        let key: [u8; AES_KEY_LEN] = [
+            0x8E, 0x73, 0xB0, 0xF7, 0xDA, 0x0E, 0x64, 0x52, 0xC8, 0x10, 0xF3, 0x2B, 0x80, 0x90,
+            0x79, 0xE5, 0x62, 0xF8, 0xEA, 0xD2, 0x52, 0x2C, 0x6B, 0x7B,
+        ];
+        let iv: [u8; 16] = [
+            0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD,
+            0xFE, 0xFF,
+        ];
+        let ciphertext: [u8; 16] = [
+            0x1A, 0xBC, 0x93, 0x24, 0x17, 0x52, 0x1C, 0xA2, 0x4F, 0x2B, 0x04, 0x59, 0xFE, 0x7E,
+            0x6E, 0x0B,
+        ];
+        let expected_plaintext: [u8; 16] = [
+            0x6B, 0xC1, 0xBE, 0xE2, 0x2E, 0x40, 0x9F, 0x96, 0xE9, 0x3D, 0x7E, 0x11, 0x73, 0x93,
+            0x17, 0x2A,
+        ];
+
+        let plaintext = decrypt_ctr(&ciphertext, &key, &iv);
+        assert_eq!(plaintext, expected_plaintext);
+    }
+}
