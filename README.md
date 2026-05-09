@@ -1,30 +1,34 @@
 # AES-CTR+HMAC RISC Zero Benchmark
 
-Standalone release repository for the final AES-192-CTR plus HMAC-SHA256-192
-RISC Zero benchmark target.
+Standalone release repository for the AES-192 CTR plus HMAC-SHA256-192 RISC
+Zero benchmark target.
 
 The guest proves authenticated encryption inside the zkVM. The host verifies the
-receipt, checks the committed ciphertext/tag against expected values, and emits
-benchmark JSON for repeatable measurement.
+receipt, checks the committed ciphertext and tag against expected values, and can
+emit benchmark JSON for repeatable measurement.
 
-## Requirements
+## Start Here
 
-- Rust and Cargo.
-- RISC Zero toolchain support installed through the normal `rzup` workflow.
-- Python 3 for the benchmark report command.
-
-## Commands
-
-Run a release proof:
+Run commands from this repository root.
 
 ```bash
+make list
 make risc0-prod
 ```
 
-Run the commit-locked multi-trial benchmark report:
+Run the benchmark report workflow:
 
 ```bash
 make report-benchmark
+```
+
+Useful overrides:
+
+```bash
+make report-benchmark TRIALS=3
+make report-benchmark BLOCKS=1,4,16
+make report-benchmark LOCK_FLAGS=
+NO_COLOR=1 make report-benchmark
 ```
 
 Defaults:
@@ -33,29 +37,20 @@ Defaults:
 - `BLOCKS=1,4,16,64`
 - `LOCK_FLAGS=--require-clean`
 
-Examples:
-
-```bash
-make report-benchmark TRIALS=3
-make report-benchmark LOCK_FLAGS=
-NO_COLOR=1 make report-benchmark
-```
-
-Benchmark artifacts are written under `artifacts/benchmarks/<timestamp>/` and are
-ignored by git. The terminal output includes mean/median proving time,
-variability, confidence intervals, trace/user cycles, and nanoseconds per trace
-cycle.
-
-## Layout
+## Repository Layout
 
 - `aesencryption`: AES-192 CTR and HMAC-SHA256-192 implementation.
 - `host`: RISC Zero host runner and JSON benchmark output.
-- `methods`: RISC Zero guest method build wrapper.
+- `methods`: RISC Zero method build wrapper.
 - `methods/guest`: guest program that commits ciphertext and tag.
-- `scripts/report_benchmark.py`: standalone benchmark campaign/report script.
+- `scripts`: standalone benchmark campaign/report script.
+- `artifacts`: generated benchmark outputs.
+- `readme`: detailed command, layout, results, and security notes.
+- `SECURITY_GAME.txt`: security-game notes for the benchmark construction.
 
-## Security Notes
+## More Detail
 
-This repository uses fixed NIST-style test material for benchmarking. Production
-use must provide fresh IVs/nonces, independent encryption/MAC keys, and an
-external transport identity layer where sender identity matters.
+- `readme/commands.md`: command usage and options.
+- `readme/layout.md`: code layout and execution flow.
+- `readme/results.md`: curated local benchmark result locations.
+- `readme/security.md`: benchmark security assumptions and limits.
